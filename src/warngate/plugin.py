@@ -26,6 +26,7 @@ import sysconfig
 import warnings
 
 FORMAT = 1
+PROJECT = "project"
 #: Filters added unless --warngate-keep-filters, so that a deprecation is
 #: recorded every time it happens instead of raising or being hidden.
 FILTERS = (
@@ -101,11 +102,13 @@ class Paths:
                 libs[os.path.normcase(os.path.realpath(path))] = True
         # Longest first, so a venv's site-packages wins over its parent.
         self.libs = sorted(libs.items(), key=lambda item: len(item[0]), reverse=True)
-        self._cache: dict[str, tuple[str, bool]] = {}
+        self._cache: dict[str, tuple[str, str]] = {}
 
-    def classify(self, filename: str) -> tuple[str, bool]:
-        """Return (name, is_project). A project name is relative to the root
-        with ``/``; anything else keeps a short, stable name."""
+    def classify(self, filename: str) -> tuple[str, str]:
+        """Return (name, kind). kind is "project", "stdlib", "package" (an
+        installed distribution) or "other". A project name is relative to the
+        root with ``/``; stdlib and package names are relative to their
+        folder, so they stay the same across machines."""
         try:
             return self._cache[filename]
         except KeyError:
@@ -114,12 +117,12 @@ class Paths:
         self._cache[filename] = result
         return result
 
-    def _classify(self, filename: str) -> tuple[str, bool]:
+    def _classify(self, filename: str) -> tuple[str, str]:
         if not filename or filename.startswith("<"):
-            return filename or "<unknown>", False
+            return filename or "<unknown>", "other"
         real = os.path.normcase(os.path.realpath(filename))
         if real.rsplit(".", 1)[0] == _HERE:
-            return "<warngate>", False
+            return "<warngate>", "other"
         lib = next(((d, installed) for d, installed in self.libs if _inside(real, d)), None)
         if lib is not None:
             rel = os.path.relpath(real, lib[0]).replace("\\", "/")
@@ -127,15 +130,15 @@ class Paths:
                 # The project installed without -e: map it back to the checkout.
                 for prefix in ("", "src/"):
                     if os.path.isfile(os.path.join(self.root, prefix + rel)):
-                        return prefix + rel, True
-            return rel, False
+                        return prefix + rel, PROJECT
+            return rel, "package" if lib[1] else "stdlib"
         if _inside(real, self.root):
             rel = os.path.relpath(real, self.root).replace("\\", "/")
             parts = rel.split("/")
             if not (set(parts[:-1]) & (_SKIP_DIRS | set(_LIBRARY_PARTS))):
-                return rel, True
-            return rel, False
-        return filename.replace("\\", "/"), False
+                return rel, PROJECT
+            return rel, "package"
+        return filename.replace("\\", "/"), "other"
 
 
 def _inside(path: str, folder: str) -> bool:
@@ -186,9 +189,9 @@ class Recorder:
             stamp = (None, [])
         emitter, frames = stamp
         category = warning_message.category
-        filename, project = self.paths.classify(warning_message.filename or "")
+        filename, kind = self.paths.classify(warning_message.filename or "")
         lineno = warning_message.lineno or 0
-        if project:
+        if kind == PROJECT:
             site = [filename, lineno]
         elif frames:
             site = list(frames[0])
@@ -229,27 +232,47 @@ class Recorder:
         excinfo = call.excinfo
         if excinfo is None:
             return
-        frames = []
-        tb = excinfo.tb
-        while tb is not None:
-            name, project = self.paths.classify(tb.tb_frame.f_code.co_filename)
-            if project:
-                frames.append([name, tb.tb_lineno])
-            tb = tb.tb_next
-        frames.reverse()
+        exc = excinfo.value
+        frames = self._project_frames(excinfo.tb)
+        # pytest reports a module that fails to import as its own
+        # CollectError, raised from the real ImportError: use the cause.
+        seen = {id(exc)}
+        while not frames:
+            cause = exc.__cause__ or exc.__context__
+            if cause is None or id(cause) in seen:
+                break
+            seen.add(id(cause))
+            cause_frames = self._project_frames(cause.__traceback__)
+            if cause_frames:
+                exc, frames = cause, cause_frames
+            else:
+                exc = cause
+        if not frames:
+            exc = excinfo.value
         try:
-            message = str(excinfo.value)
+            message = str(exc)
         except Exception:  # noqa: BLE001
             message = "<unprintable>"
         self.errors.append(
             {
                 "nodeid": getattr(report, "nodeid", "") or getattr(node, "nodeid", ""),
                 "when": getattr(report, "when", None) or "collect",
-                "type": excinfo.type.__qualname__,
+                "type": type(exc).__qualname__,
                 "message": message[:2000],
                 "frames": frames[:MAX_FRAMES],
             }
         )
+
+    def _project_frames(self, tb) -> list:
+        """Project frames of a traceback, innermost first."""
+        frames = []
+        while tb is not None:
+            name, kind = self.paths.classify(tb.tb_frame.f_code.co_filename)
+            if kind == PROJECT:
+                frames.append([name, tb.tb_lineno])
+            tb = tb.tb_next
+        frames.reverse()
+        return frames
 
     # -- output ---------------------------------------------------------
 
@@ -295,12 +318,12 @@ def _stamp(paths: Paths, frame) -> tuple:
     frames = []
     while frame is not None:
         code = frame.f_code
-        name, project = paths.classify(code.co_filename)
+        name, kind = paths.classify(code.co_filename)
         if emitter is None:
             base = os.path.basename(code.co_filename)
             if base not in ("warnings.py", "_py_warnings.py") and name != "<warngate>":
-                emitter = [name, frame.f_lineno, project]
-        if emitter is not None and project:
+                emitter = [name, frame.f_lineno, kind]
+        if emitter is not None and kind == PROJECT:
             frames.append((name, frame.f_lineno))
             if len(frames) >= MAX_FRAMES:
                 break
