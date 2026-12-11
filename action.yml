@@ -1,0 +1,144 @@
+name: warngate
+description: Fail on new deprecation warnings only, annotate the line that triggers each, and forecast what breaks on the next Python.
+author: Thejesh
+branding:
+  icon: alert-triangle
+  color: orange
+
+inputs:
+  command:
+    description: >-
+      "run" (the default) runs the tests and fails on warnings that are not in
+      the baseline. "forecast" runs them on this Python and on the next one
+      (see next-python-version) and reports which warnings become errors there.
+    default: run
+  python:
+    description: >-
+      The Python whose environment has pytest and your project installed.
+      warngate is installed into it and runs the tests with it.
+    default: python
+  baseline:
+    description: >-
+      Baseline file of accepted warnings (made with --update-baseline), so only
+      new ones fail. Leave empty when [tool.warngate] in pyproject.toml sets it.
+    default: ""
+  pytest-args:
+    description: Arguments for pytest, for example "tests -x -n auto".
+    default: ""
+  args:
+    description: More warngate options, for example "--project-only --show-baselined".
+    default: ""
+  next-python-version:
+    description: >-
+      For command: forecast, the next Python to install with
+      actions/setup-python, pre-releases allowed, for example "3.16".
+    default: ""
+  next-python:
+    description: >-
+      For command: forecast, a Python you prepared yourself (with pytest and the
+      project installed), instead of next-python-version.
+    default: ""
+  install:
+    description: >-
+      For next-python-version: what to pip install into the fresh environment
+      on the next Python, for example "-e .[test]".
+    default: "-e . pytest"
+  working-directory:
+    description: Where to run, for a package in a subfolder.
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    - name: Install warngate
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PYTHON: ${{ inputs.python }}
+        # This action's own checkout, so the version matches the tag in `uses:`.
+        WARNGATE: ${{ github.action_path }}
+      run: |
+        "$PYTHON" -c 'import sys; print("warngate will run with", sys.executable)'
+        if "$PYTHON" -m pip --version > /dev/null 2>&1; then
+          "$PYTHON" -m pip install --quiet --disable-pip-version-check "$WARNGATE"
+        elif command -v uv > /dev/null; then
+          # A uv-made environment has no pip.
+          uv pip install --quiet --python "$PYTHON" "$WARNGATE"
+        else
+          "$PYTHON" -m ensurepip --upgrade > /dev/null
+          "$PYTHON" -m pip install --quiet --disable-pip-version-check "$WARNGATE"
+        fi
+
+    - name: Set up the next Python
+      id: next
+      if: inputs.command == 'forecast' && inputs.next-python-version != '' && inputs.next-python == ''
+      uses: actions/setup-python@v7
+      with:
+        python-version: ${{ inputs.next-python-version }}
+        allow-prereleases: true
+        # Leave PATH alone: later steps of the job keep their own Python.
+        update-environment: false
+
+    - name: Install the project on the next Python
+      id: nextenv
+      if: steps.next.outcome == 'success'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        BASE: ${{ steps.next.outputs.python-path }}
+        INSTALL: ${{ inputs.install }}
+        VENV: ${{ runner.temp }}/warngate-next
+      run: |
+        "$BASE" -m venv "$VENV"
+        if [ -x "$VENV/bin/python" ]; then py="$VENV/bin/python"; else py="$VENV/Scripts/python.exe"; fi
+        # INSTALL is split like a shell would, on purpose: it is a pip command line.
+        # shellcheck disable=SC2086
+        "$py" -m pip install --quiet --disable-pip-version-check $INSTALL
+        "$py" -c 'import sys; print("next Python:", sys.version)'
+        echo "python=$py" >> "$GITHUB_OUTPUT"
+
+    - name: Run warngate
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PYTHON: ${{ inputs.python }}
+        COMMAND: ${{ inputs.command }}
+        BASELINE: ${{ inputs.baseline }}
+        PYTEST_ARGS: ${{ inputs.pytest-args }}
+        ARGS: ${{ inputs.args }}
+        NEXT_PYTHON: ${{ inputs.next-python || steps.nextenv.outputs.python }}
+      # Python splits the arguments like a shell (quotes work, nothing is
+      # glob-expanded) and runs warngate in the same process. -P keeps the
+      # checkout off sys.path, so the installed package is imported.
+      run: |
+        "$PYTHON" -P - <<'EOF'
+        import os
+        import shlex
+        import sys
+
+        from warngate.cli import main
+
+        env = os.environ
+        command = env["COMMAND"].strip() or "run"
+        try:
+            args = shlex.split(env["ARGS"])
+            pytest_args = shlex.split(env["PYTEST_ARGS"])
+        except ValueError as exc:
+            print(f"::error::warngate: cannot split args or pytest-args: {exc}")
+            sys.exit(2)
+        argv = [command, "--format", "github", *args]
+        if command == "run":
+            if env["BASELINE"]:
+                argv += ["--baseline", env["BASELINE"]]
+        elif command == "forecast":
+            if not env["NEXT_PYTHON"]:
+                print("::error::warngate: command: forecast needs next-python-version (or next-python)")
+                sys.exit(2)
+            argv += ["--next-python", env["NEXT_PYTHON"]]
+        else:
+            print(f"::error::warngate: unknown command {command!r} (use run or forecast)")
+            sys.exit(2)
+        if pytest_args:
+            argv += ["--", *pytest_args]
+        sys.exit(main(argv))
+        EOF

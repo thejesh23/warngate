@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to a pull request stops the run for the commit it replaces.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every supported Python on Linux, plus the next one (a pre-release),
+        # since the plugin must run there for `warngate forecast`. The oldest
+        # and newest on macOS and Windows.
+        os: [ubuntu-latest]
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15", "3.16"]
+        include:
+          - {os: macos-26, python: "3.11"}
+          - {os: macos-26, python: "3.15"}
+          - {os: windows-latest, python: "3.11"}
+          - {os: windows-latest, python: "3.15"}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          allow-prereleases: true
+      - run: python -m pip install -e ".[test]" pytest-xdist
+      - run: python -m pytest -q
+
+  # The GitHub Action in action.yml, as a user would call it.
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+      - name: A project that uses APIs removed in Python 3.16
+        run: |
+          mkdir -p action-test/tests
+          cat > action-test/pyproject.toml <<'EOF'
+          [tool.pytest.ini_options]
+          pythonpath = ["."]
+          EOF
+          cat > action-test/legacy.py <<'EOF'
+          import asyncio
+
+
+          def is_async(fn):
+              return asyncio.iscoroutinefunction(fn)
+          EOF
+          cat > action-test/tests/test_legacy.py <<'EOF'
+          import legacy
+
+
+          def test_is_async():
+              async def f():
+                  pass
+
+              assert legacy.is_async(f)
+          EOF
+          python -m pip install pytest
+      - name: A new warning fails
+        id: new
+        continue-on-error: true
+        uses: ./
+        with:
+          working-directory: action-test
+      - name: Check that it failed
+        if: steps.new.outcome != 'failure'
+        run: exit 1
+      - name: Accept it in a baseline
+        working-directory: action-test
+        run: python -m warngate run --baseline baseline.json --update-baseline
+      - name: Baselined warning passes
+        uses: ./
+        with:
+          working-directory: action-test
+          baseline: baseline.json
+      - name: Forecast on 3.16 reports the break
+        id: forecast
+        continue-on-error: true
+        uses: ./
+        with:
+          command: forecast
+          working-directory: action-test
+          next-python-version: "3.16"
+          install: pytest
+          args: --strict
+      - name: Check that the forecast failed
+        if: steps.forecast.outcome != 'failure'
+        run: exit 1
+      - name: The job's Python is unchanged
+        run: python -c "import sys; assert sys.version_info[:2] == (3, 15), sys.version"
