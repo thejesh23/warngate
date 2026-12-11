@@ -155,9 +155,13 @@ class Recorder:
         self.exitstatus = None
         self._orig = None
         self._written = False
-        # Under pytest-xdist the controller gets copies of the workers'
-        # warnings without our stamp; the workers write their own files.
-        self.controller = config.pluginmanager.hasplugin("dsession")
+
+    @property
+    def controller(self) -> bool:
+        """Under pytest-xdist the controller gets copies of the workers'
+        warnings without our stamp; the workers write their own files.
+        (xdist registers "dsession" after our pytest_configure, so ask late.)"""
+        return self.config.pluginmanager.hasplugin("dsession")
 
     # -- capture --------------------------------------------------------
 
@@ -192,7 +196,8 @@ class Recorder:
         filename, kind = self.paths.classify(warning_message.filename or "")
         lineno = warning_message.lineno or 0
         if kind == PROJECT:
-            site = [filename, lineno]
+            scope = next((f[2] for f in frames if f[0] == filename and f[1] == lineno), "")
+            site = [filename, lineno, scope]
         elif frames:
             site = list(frames[0])
         else:
@@ -324,7 +329,9 @@ def _stamp(paths: Paths, frame) -> tuple:
             if base not in ("warnings.py", "_py_warnings.py") and name != "<warngate>":
                 emitter = [name, frame.f_lineno, kind]
         if emitter is not None and kind == PROJECT:
-            frames.append((name, frame.f_lineno))
+            # The enclosing function tells two identical lines in one file
+            # apart, in a way that survives code moving up or down.
+            frames.append((name, frame.f_lineno, getattr(code, "co_qualname", code.co_name)))
             if len(frames) >= MAX_FRAMES:
                 break
         frame = frame.f_back
