@@ -1,10 +1,10 @@
 """Accept today's warnings so that only new ones fail.
 
-A baseline lists warnings by file, category, message and the text of the
-line that triggers them. Line numbers are left out on purpose: code added
-above a known warning moves it without making it new. Each entry has a
-count, so a second copy of the same deprecated call in the same file is
-still new.
+A baseline lists warnings by file, enclosing function, category, message
+and the text of the line that triggers them. Line numbers are left out on
+purpose: code added above a known warning moves it without making it new.
+Each entry has a count, so a second copy of the same deprecated call in the
+same function is still new.
 """
 
 from __future__ import annotations
@@ -19,8 +19,8 @@ from .report import Finding, normalize_message
 
 VERSION = 1
 
-#: (path or "<external>", category, normalized message, code or emitter)
-Key = tuple[str, str, str, str]
+#: (path or "<external>", scope, category, normalized message, code or emitter)
+Key = tuple[str, str, str, str, str]
 
 
 class BaselineError(ValueError):
@@ -31,8 +31,8 @@ def key(finding: Finding, root: Path | None = None) -> Key:
     message = normalize_message(finding.message, root)
     if finding.site is None:
         where = finding.emitter.path if finding.emitter else ""
-        return ("<external>", finding.category, message, where)
-    return (finding.site.path, finding.category, message, finding.code)
+        return ("<external>", "", finding.category, message, where)
+    return (finding.site.path, finding.site.scope, finding.category, message, finding.code)
 
 
 def load_baseline(path: Path) -> Counter[Key]:
@@ -49,7 +49,7 @@ def load_baseline(path: Path) -> Counter[Key]:
     counts: Counter[Key] = Counter()
     try:
         for w in data["warnings"]:
-            counts[(w["path"], w["category"], w["message"], w["code"])] += int(w.get("count", 1))
+            counts[(w["path"], w.get("scope", ""), w["category"], w["message"], w["code"])] += int(w.get("count", 1))
     except (KeyError, TypeError, ValueError) as exc:
         raise BaselineError(f"{path}: malformed entry ({exc!r})") from exc
     return counts
@@ -64,8 +64,8 @@ def write_baseline(path: Path, findings: Iterable[Finding], root: Path | None = 
     data = {
         "version": VERSION,
         "warnings": [
-            {"path": p, "category": c, "message": m, "code": code, "count": n}
-            for (p, c, m, code), n in sorted(counts.items())
+            {"path": p, "scope": scope, "category": c, "message": m, "code": code, "count": n}
+            for (p, scope, c, m, code), n in sorted(counts.items())
         ],
     }
     try:

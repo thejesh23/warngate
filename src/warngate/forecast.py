@@ -12,7 +12,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from .report import Finding, Frame, Run, TestError
+from .report import Finding, Frame, Run, Failure
 
 # "slated for removal in Python 3.16", "will be removed in Python 3.15",
 # "scheduled for removal in 3.16" (the last one only from the stdlib).
@@ -42,10 +42,10 @@ class Break:
     """A warning today that is an error on the next Python."""
 
     warning: Finding
-    errors: list[TestError]
+    errors: list[Failure]
 
     @property
-    def error(self) -> TestError:
+    def error(self) -> Failure:
         return self.errors[0]
 
 
@@ -57,7 +57,7 @@ class Unwarned:
     site: Frame | None
     type: str
     message: str
-    errors: list[TestError]
+    errors: list[Failure]
 
 
 @dataclass
@@ -80,7 +80,7 @@ class Forecast:
         return bool(self.breaks or self.unwarned)
 
 
-def _innermost(error: TestError) -> Frame | None:
+def _innermost(error: Failure) -> Frame | None:
     return error.frames[0] if error.frames else None
 
 

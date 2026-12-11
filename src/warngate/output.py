@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .baseline import Split
 from .forecast import Forecast
-from .report import Finding, Frame, Run, TestError
+from .report import Finding, Frame, Run, Failure
 
 
 def _plural(n: int, word: str) -> str:
@@ -106,7 +106,7 @@ def _short(message: str, limit: int = 200) -> str:
     return message if len(message) <= limit else message[: limit - 1] + "…"
 
 
-def _failing(errors: list[TestError]) -> str:
+def _failing(errors: list[Failure]) -> str:
     ids = sorted({e.nodeid for e in errors})
     shown = ", ".join(ids[:3])
     return shown + (f" and {len(ids) - 3} more" if len(ids) > 3 else "")
@@ -123,6 +123,7 @@ def finding_json(f: Finding) -> dict:
     return {
         "path": f.site.path if f.site else None,
         "line": f.site.line if f.site else None,
+        "scope": f.site.scope if f.site else None,
         "category": f.category,
         "message": f.message,
         "code": f.code,
@@ -133,7 +134,7 @@ def finding_json(f: Finding) -> dict:
     }
 
 
-def error_json(e: TestError) -> dict:
+def error_json(e: Failure) -> dict:
     return {"test": e.nodeid, "when": e.when, "type": e.type, "message": e.message, "frames": [frame_json(fr) for fr in e.frames]}
 
 
@@ -144,8 +145,8 @@ def gate_json(run: Run, split: Split) -> dict:
         "new": [finding_json(f) for f in split.new],
         "baselined": [finding_json(f) for f in split.baselined],
         "stale": [
-            {"path": p, "category": c, "message": m, "code": code, "count": n}
-            for (p, c, m, code), n in split.stale
+            {"path": p, "scope": scope, "category": c, "message": m, "code": code, "count": n}
+            for (p, scope, c, m, code), n in split.stale
         ],
     }
 

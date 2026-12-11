@@ -22,6 +22,8 @@ class ReportError(ValueError):
 class Frame:
     path: str
     line: int
+    #: The enclosing function's qualified name ("<module>" at top level), when known.
+    scope: str = ""
 
     def __str__(self) -> str:
         return f"{self.path}:{self.line}"
@@ -60,7 +62,7 @@ class Finding:
 
 
 @dataclass
-class TestError:
+class Failure:
     nodeid: str
     when: str
     type: str
@@ -76,7 +78,7 @@ class Run:
     python: str
     exitstatus: int | None
     findings: list[Finding]
-    errors: list[TestError] = field(default_factory=list)
+    errors: list[Failure] = field(default_factory=list)
     parts: int = 0
 
     def failed_nodeids(self) -> set[str]:
@@ -86,7 +88,7 @@ class Run:
 def _frame(value) -> Frame | None:
     if not value:
         return None
-    return Frame(str(value[0]), int(value[1]))
+    return Frame(str(value[0]), int(value[1]), str(value[2]) if len(value) > 2 else "")
 
 
 def part_files(paths: Iterable[Path]) -> list[Path]:
@@ -109,7 +111,7 @@ def part_files(paths: Iterable[Path]) -> list[Path]:
 def load_run(paths: Sequence[Path], root: Path | None = None) -> Run:
     """Merge the part files under ``paths`` (folders or files) into one run."""
     merged: dict[tuple, Finding] = {}
-    errors: list[TestError] = []
+    errors: list[Failure] = []
     pythons: list[str] = []
     roots: list[str] = []
     exitstatus = None
@@ -140,7 +142,7 @@ def load_run(paths: Sequence[Path], root: Path | None = None) -> Run:
                         site=site,
                         emitter=emitter,
                         emitter_kind=w["emitter"][2] if w["emitter"] else "other",
-                        frames=[Frame(p, n) for p, n in w["frames"]],
+                        frames=[Frame(*fr) for fr in w["frames"]],
                         count=w["count"],
                         nodeids=list(w["nodeids"]),
                         when=list(w["when"]),
@@ -152,7 +154,7 @@ def load_run(paths: Sequence[Path], root: Path | None = None) -> Run:
                         found.nodeids.append(nodeid)
                 found.when.extend(x for x in w["when"] if x not in found.when)
             for e in data["errors"]:
-                errors.append(TestError(e["nodeid"], e["when"], e["type"], e["message"], [Frame(p, n) for p, n in e["frames"]]))
+                errors.append(Failure(e["nodeid"], e["when"], e["type"], e["message"], [Frame(p, n) for p, n in e["frames"]]))
         except (KeyError, TypeError, ValueError, IndexError) as exc:
             raise ReportError(f"{file}: malformed record ({exc!r})") from exc
     if root is None:
@@ -226,11 +228,11 @@ _PYTEST_TMP = re.compile(r"pytest-of-[^/\\\s]+[/\\]pytest-\d+")
 def normalize_message(message: str, root: Path | None = None) -> str:
     """Drop what changes from run to run: object addresses, temp folders and
     the checkout's location."""
-    text = _HEX.sub("0x…", message)
-    text = _PYTEST_TMP.sub("pytest-of-…/pytest-…", text)
+    text = message
     if root is not None:
         text = text.replace(str(root), "<root>")
-    return text
+    text = _HEX.sub("0x…", text)
+    return _PYTEST_TMP.sub("pytest-of-…/pytest-…", text)
 
 
 __all__ = [
@@ -241,7 +243,7 @@ __all__ = [
     "ReportError",
     "Run",
     "Selection",
-    "TestError",
+    "Failure",
     "load_run",
     "normalize_message",
 ]
