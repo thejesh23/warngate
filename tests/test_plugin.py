@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -136,7 +137,8 @@ def test_paths_map_installed_copy_to_checkout(tmp_path):
     stdlib = tmp_path / "stdlib"
     write(stdlib, {"pkg/mod.py": ""})
     paths = Paths(str(root))
-    paths.libs = [(str(lib.resolve()), True), (str(stdlib.resolve()), False)]
+    # Paths compares normcased paths (lower case on Windows), as __init__ stores them.
+    paths.libs = [(os.path.normcase(str(d.resolve())), installed) for d, installed in ((lib, True), (stdlib, False))]
     assert paths.classify(str(lib / "pkg/mod.py")) == ("src/pkg/mod.py", "project")
     assert paths.classify(str(lib / "other/mod.py")) == ("other/mod.py", "package")
     # Only installed packages are mapped back, never the stdlib.
