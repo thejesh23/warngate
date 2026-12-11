@@ -1,0 +1,55 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "warngate"
+version = "0.1.0"
+description = "Fail CI on new DeprecationWarnings only, annotate the line that triggers each one, and forecast which will break on the next Python."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Thejesh" }]
+keywords = ["pytest", "deprecation", "warnings", "ci", "baseline", "github-actions"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Framework :: Pytest",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Testing",
+]
+# The CLI needs nothing. The pytest plugin needs pytest, which the test
+# environment already has.
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/thejesh23/warngate"
+Issues = "https://github.com/thejesh23/warngate/issues"
+Changelog = "https://github.com/thejesh23/warngate/blob/main/CHANGELOG.md"
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[dependency-groups]
+dev = ["warngate[test]"]
+
+[project.scripts]
+warngate = "warngate.cli:main"
+
+[project.entry-points.pytest11]
+# Loaded by pytest, but does nothing unless --warngate-dir is given.
+warngate = "warngate.plugin"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/warngate"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
